@@ -1,7 +1,9 @@
 import tempfile
 import unittest
 import sqlite3
+import threading
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from smartlanggraph import (END, START, CheckpointConflictError, GraphRecursionError,
@@ -29,6 +31,51 @@ class CheckpointTests(unittest.TestCase):
         app.invoke({"question": "hello", "approved": False}, thread_id="one")
         with self.assertRaises(NotImplementedError):
             app.get_state_history("one")
+        with self.assertRaises(NotImplementedError):
+            app.prune_state_history("one", keep=1)
+
+    def test_pruning_keeps_current_state_and_other_threads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "history.db"
+            for saver in (MemorySaver(), SQLiteSaver(path)):
+                app = make_graph(saver)
+                app.invoke({"question": "hello", "approved": False}, thread_id="one",
+                           interrupt_before=("publish",))
+                app.invoke({"question": "other", "approved": False}, thread_id="two",
+                           interrupt_before=("publish",))
+                with self.assertRaises(ValueError):
+                    app.prune_state_history("one", keep=0)
+                with self.assertRaises(ValueError):
+                    app.prune_state_history("one", keep=True)
+                self.assertEqual(app.prune_state_history("missing", keep=1), 0)
+                self.assertEqual(app.prune_state_history("one", keep=1), 1)
+                self.assertEqual(app.prune_state_history("one", keep=1), 0)
+                self.assertEqual([cp.version for cp in app.get_state_history("one")], [2])
+                self.assertEqual(len(app.get_state_history("two")), 2)
+                if isinstance(saver, SQLiteSaver):
+                    app = make_graph(SQLiteSaver(path))
+                    self.assertEqual([cp.version for cp in app.get_state_history("one")], [2])
+                self.assertEqual(app.resume("one", updates={"approved": True})["result"], "hello")
+
+    def test_pruning_during_writes_keeps_latest_checkpoint(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for saver in (MemorySaver(), SQLiteSaver(Path(folder) / "concurrent.db")):
+                saver.put("one", {"n": 0}, "node", None)
+                barrier = threading.Barrier(2, timeout=3)
+                def write():
+                    barrier.wait()
+                    for n in range(1, 21):
+                        saver.put("one", {"n": n}, "node", n)
+                def prune():
+                    barrier.wait()
+                    for _ in range(20):
+                        saver.prune_history("one", keep=2)
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    futures = [executor.submit(write), executor.submit(prune)]
+                    for future in futures:
+                        future.result(timeout=10)
+                self.assertEqual(saver.get("one").state, {"n": 20})
+                self.assertEqual(saver.history("one")[0].version, 21)
 
     def test_history_is_paged_and_isolated_for_both_stores(self):
         with tempfile.TemporaryDirectory() as folder:

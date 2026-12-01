@@ -51,6 +51,8 @@ class AsyncGraphTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result["result"])
             self.assertEqual((await app.aget_state("a")).next_node, END)
             self.assertEqual([cp.version for cp in await app.aget_state_history("a")], [3, 2, 1])
+            self.assertEqual(await app.aprune_state_history("a", keep=1), 2)
+            self.assertEqual([cp.version for cp in await app.aget_state_history("a")], [3])
 
     async def test_sync_node_does_not_block_event_loop(self):
         entered, release = threading.Event(), threading.Event()

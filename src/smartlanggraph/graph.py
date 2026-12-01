@@ -162,6 +162,13 @@ class CompiledGraph:
             raise NotImplementedError("this checkpointer does not support history")
         return history(thread_id, limit=limit, before_version=before_version)
 
+    def prune_state_history(self, thread_id: str, *, keep: int) -> int:
+        self._require_checkpoint(thread_id)
+        prune = getattr(self._checkpointer, "prune_history", None)
+        if not callable(prune):
+            raise NotImplementedError("this checkpointer does not support history pruning")
+        return prune(thread_id, keep=keep)
+
     def _require_checkpoint(self, thread_id: str | None) -> None:
         if self._checkpointer is None:
             raise ValueError("a checkpointer is required")
@@ -342,6 +349,9 @@ class CompiledGraph:
     async def aget_state_history(self, thread_id: str, *, limit: int = 20,
                                  before_version: int | None = None) -> list[Checkpoint]:
         return await asyncio.to_thread(self.get_state_history, thread_id, limit=limit, before_version=before_version)
+
+    async def aprune_state_history(self, thread_id: str, *, keep: int) -> int:
+        return await asyncio.to_thread(self.prune_state_history, thread_id, keep=keep)
 
     async def aresume(self, thread_id: str, *, updates: Mapping[str, Any] | None = None,
                       max_steps: int = 100, interrupt_before: tuple[str, ...] = ()) -> State:

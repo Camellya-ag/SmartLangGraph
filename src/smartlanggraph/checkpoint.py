@@ -35,6 +35,11 @@ def _validate_history_args(limit: int, before_version: int | None) -> None:
         raise ValueError("before_version must be a positive integer")
 
 
+def _validate_keep(keep: int) -> None:
+    if isinstance(keep, bool) or not isinstance(keep, int) or not 1 <= keep <= 1_000_000:
+        raise ValueError("keep must be an integer between 1 and 1000000")
+
+
 class MemorySaver:
     """Thread-safe, process-local snapshots with optimistic version checks."""
 
@@ -59,6 +64,17 @@ class MemorySaver:
                     break
                 result.append(checkpoint)
             return deepcopy(result)
+
+    def prune_history(self, thread_id: str, *, keep: int) -> int:
+        """Remove older snapshots while keeping at least the latest version."""
+        _validate_keep(keep)
+        with self._lock:
+            snapshots = self._history.get(thread_id)
+            if snapshots is None or len(snapshots) <= keep:
+                return 0
+            removed = len(snapshots) - keep
+            del snapshots[:removed]
+            return removed
 
     def put(self, thread_id: str, state: dict[str, Any], next_node: str,
             expected_version: int | None) -> Checkpoint:
@@ -108,6 +124,18 @@ class SQLiteSaver:
                                   "WHERE thread_id = ? AND version < ? ORDER BY version DESC LIMIT ?",
                                   (thread_id, before_version, limit)).fetchall()
         return [Checkpoint(json.loads(state), node, version) for state, node, version in rows]
+
+    def prune_history(self, thread_id: str, *, keep: int) -> int:
+        """Atomically prune old history for one thread without deleting its current state."""
+        _validate_keep(keep)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            result = db.execute(
+                "DELETE FROM checkpoint_history WHERE thread_id = ? "
+                "AND version NOT IN (SELECT version FROM checkpoint_history WHERE thread_id = ? "
+                "ORDER BY version DESC LIMIT ?) "
+                "AND version != COALESCE((SELECT version FROM checkpoints WHERE thread_id = ?), -1)",
+                (thread_id, thread_id, keep, thread_id))
+            return result.rowcount
 
     def put(self, thread_id: str, state: dict[str, Any], next_node: str,
             expected_version: int | None) -> Checkpoint:
