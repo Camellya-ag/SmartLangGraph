@@ -28,7 +28,18 @@ print(app.invoke({"value": 2}))  # {'value': 4}
 
 编译后的 `app.to_mermaid()` 返回 Mermaid 流程图文本，可粘贴到支持 Mermaid 的 Markdown 中查看。它只描述图的静态定义，不执行节点或路由；未提供 `path_map` 的动态路由，其目标只能在运行时确定，因此图中仅显示动态路由标记。
 
-与 smartLangChain 集成时，先分别安装两个项目（例如在 smartLangChain 根目录执行 `python -m pip install -e .`），然后运行 `python examples/smartlangchain_rag.py`。示例使用离线假模型，不需要密钥。
+与 smartLangChain 集成时，先分别安装两个项目（例如在 smartLangChain 根目录执行 `python -m pip install -e .`），然后运行 `python examples/smartlangchain_rag.py`。默认使用返回固定文本的离线假模型，即使已配置环境变量也不会联网；来源 `builtin:graph-demo` 是内置示例文档的标识。
+
+要接入兼容 Chat Completions 的服务，可设置 `SMARTLANGCHAIN_API_KEY`、`SMARTLANGCHAIN_BASE_URL`（服务的 API 根地址）和 `SMARTLANGCHAIN_MODEL`，再显式运行：
+
+```powershell
+$env:SMARTLANGCHAIN_API_KEY = "你的密钥"
+$env:SMARTLANGCHAIN_BASE_URL = "https://你的服务地址/v1"
+$env:SMARTLANGCHAIN_MODEL = "你的模型名称"
+python examples/smartlangchain_rag.py --real-model --question "图如何组织工作流？"
+```
+
+真实模型模式会将问题和检索到的示例资料发送给配置的服务，可能产生费用。示例使用本地词项检索；它不需要嵌入模型。测试通过模拟 HTTP 响应验证请求，不代表已验证某个真实服务或模型。
 
 `python examples/tool_graph.py` 演示通过图节点将 smartLangChain 的模型接口和工具注册表组成工具调用循环，并在执行工具前暂停审批。它使用离线脚本模型，每轮最多一个工具调用，不能直接当作生产 Agent；模型输出、工具参数和权限均需由应用验证，外部工具的副作用与恢复重复执行风险仍由应用负责。安装 smartLangChain 后运行测试可额外执行这组集成测试；未安装时这些测试会跳过。
 

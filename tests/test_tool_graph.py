@@ -1,7 +1,12 @@
 """Integration tests run when the optional smartLangChain project is installed."""
 import importlib.util
+import io
+import json
+import os
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from smartlanggraph import END, MemorySaver
 
@@ -49,14 +54,53 @@ class ToolGraphTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("smartlangchain"), "optional smartlangchain not installed")
 class RagGraphTests(unittest.TestCase):
-    def test_retrieval_context_and_answer(self):
+    @classmethod
+    def setUpClass(cls):
         path = Path(__file__).resolve().parents[1] / "examples" / "smartlangchain_rag.py"
         spec = importlib.util.spec_from_file_location("rag_graph_example", path)
-        example = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(example)
-        result = example.graph.compile().invoke({"question": "图如何组织工作流？"})
+        cls.example = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.example)
+
+    def test_retrieval_context_and_answer(self):
+        from smartlangchain import FakeChatModel
+        app = self.example.build_graph(FakeChatModel("图通过节点和边组织工作流。"))
+        result = app.invoke({"question": "图如何组织工作流？"})
         self.assertIn("节点和边", result["context"])
         self.assertEqual(result["answer"], "图通过节点和边组织工作流。")
+        self.assertEqual(result["sources"], ["builtin:graph-demo"])
+
+    def test_real_model_opt_in_sends_question_and_context(self):
+        captured = []
+        def respond(request, timeout):
+            captured.append(request)
+            body = {"choices": [{"message": {"role": "assistant", "content": "模型答复"},
+                                 "finish_reason": "stop"}]}
+            return io.BytesIO(json.dumps(body).encode("utf-8"))
+        environment = {"SMARTLANGCHAIN_API_KEY": "test-only", "SMARTLANGCHAIN_BASE_URL": "https://example.invalid/v1",
+                       "SMARTLANGCHAIN_MODEL": "demo-model"}
+        output = io.StringIO()
+        with patch.dict(os.environ, environment), patch("urllib.request.urlopen", side_effect=respond), redirect_stdout(output):
+            self.example.main(["--real-model", "--question", "如何组织工作流？"])
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0].full_url, "https://example.invalid/v1/chat/completions")
+        payload = json.loads(captured[0].data)
+        self.assertEqual(payload["model"], "demo-model")
+        self.assertIn("节点和边", payload["messages"][0]["content"])
+        self.assertIn("如何组织工作流", payload["messages"][0]["content"])
+        self.assertIn("模型答复", output.getvalue())
+        self.assertIn("builtin:graph-demo", output.getvalue())
+
+    def test_default_is_offline_even_if_model_environment_is_present(self):
+        environment = {"SMARTLANGCHAIN_API_KEY": "test-only", "SMARTLANGCHAIN_BASE_URL": "https://example.invalid/v1",
+                       "SMARTLANGCHAIN_MODEL": "demo-model"}
+        with patch.dict(os.environ, environment), patch("urllib.request.urlopen", side_effect=AssertionError("network")), \
+             redirect_stdout(io.StringIO()):
+            self.example.main([])
+
+    def test_real_model_requires_configuration(self):
+        with patch.dict(os.environ, {}, clear=True), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+            self.example.main(["--real-model"])
+        self.assertEqual(exc.exception.code, 2)
 
 
 if __name__ == "__main__":

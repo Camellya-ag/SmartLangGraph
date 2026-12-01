@@ -49,6 +49,6 @@ for event in app.stream({"count": 0}, max_steps=10):
 
 ## 4. 与 smartLangChain 组合
 
-图节点可以调用 smartLangChain 的检索器、提示模板或链。`examples/smartlangchain_rag.py` 用检索节点获取上下文，再用回答节点执行提示模板与离线模型。安装两个项目后运行该示例，跟踪从问题到文档、再到回答的状态变化。图负责流程，smartLangChain 组件负责各节点内部的处理。
+图节点可以调用 smartLangChain 的检索器、提示模板或链。`examples/smartlangchain_rag.py` 用检索节点获取上下文，再用回答节点执行提示模板与离线模型；显式配置并传入 `--real-model` 可改用兼容的聊天服务。安装两个项目后运行该示例，跟踪从问题到文档、再到回答的状态变化。图负责流程，smartLangChain 组件负责各节点内部的处理。
 
 `examples/tool_graph.py` 展示模型和工具之间的图式循环：模型提出调用、执行前暂停审批、工具返回结果、模型再给出回答。此示例使用固定的离线模型和安全的加法工具，并限制每轮工具数及模型调用轮数；生产系统还需要根据实际工具实现授权、资源限制和恢复策略。
