@@ -77,7 +77,9 @@ result = app.resume("request-1", updates={"approved": True}, interrupt_before=("
 print(result["result"])
 ```
 
-`interrupt_before` 在指定节点执行前暂停，`resume` 首次跳过当前中断；循环再次到达该节点时仍会暂停。`resume_stream` 以与 `stream` 相同的格式返回事件。异常或步数耗尽时，可用 `get_state` 查看最近一次成功保存的检查点，再调用 `resume`；每次调用的 `max_steps` 单独计数。重新打开数据库后，需要以同样的节点和路由重建图，并用相同 ID 恢复；框架不能检查图的业务语义是否发生变化。
+`interrupt_before` 接受节点名称的有限可迭代对象，在指定节点执行前暂停。`resume` 默认跳过恢复后第一个节点的中断，**不会判断上一次是否真的因中断而暂停**；循环再次到达该节点时仍会暂停。若从失败或步数耗尽的检查点恢复，并希望新增的中断在第一个节点前生效，应设置 `skip_interrupt_once=False`；审批后再用默认选项恢复。同步和异步的恢复、流式恢复接口都支持该选项。
+
+`resume_stream` 以与 `stream` 相同的格式返回事件。异常或步数耗尽时，可用 `get_state` 查看最近一次成功保存的检查点，再调用 `resume`；每次调用的 `max_steps` 单独计数。重新打开数据库后，需要以同样的节点和路由重建图，并用相同 ID 恢复；框架不能检查图的业务语义是否发生变化。
 
 `app.get_state_history("request-1", limit=20)` 按版本从新到旧返回检查点列表（`limit` 为 1–1000）；使用最后一条记录的 `version` 作为 `before_version` 可查询更早一页。异步接口为 `await app.aget_state_history(...)`。初始状态、成功节点和每次恢复时提交的人工更新都会产生版本；历史查询只读，`resume` 始终从当前版本恢复。自定义 checkpointer 若没有 `history` 方法，查询会抛出 `NotImplementedError`，不影响普通执行。
 

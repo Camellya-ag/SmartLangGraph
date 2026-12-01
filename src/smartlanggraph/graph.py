@@ -4,7 +4,7 @@ import asyncio
 import inspect
 from html import escape
 from copy import deepcopy
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from typing import Any
 from .checkpoint import Checkpoint, Checkpointer
 
@@ -182,12 +182,21 @@ class CompiledGraph:
         if not isinstance(thread_id, str) or not thread_id:
             raise ValueError("thread_id must be a non-empty string")
 
+    def _normalize_interrupt_before(self, interrupt_before: Iterable[str]) -> tuple[str, ...]:
+        if isinstance(interrupt_before, str):
+            raise ValueError("interrupt_before must contain known node names")
+        try:
+            names = tuple(interrupt_before)
+        except TypeError as exc:
+            raise ValueError("interrupt_before must contain known node names") from exc
+        if any(not isinstance(name, str) or name not in self._nodes for name in names):
+            raise ValueError("interrupt_before must contain known node names")
+        return names
+
     def _validate_execution(self, state: Mapping[str, Any] | None, thread_id: str | None,
                             resume: bool, max_steps: int, interrupt_before: tuple[str, ...]) -> None:
         if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
             raise ValueError("max_steps must be a positive integer")
-        if isinstance(interrupt_before, str) or any(name not in self._nodes for name in interrupt_before):
-            raise ValueError("interrupt_before must contain known node names")
         if (thread_id is not None or resume or interrupt_before):
             self._require_checkpoint(thread_id)
         if state is not None and not isinstance(state, Mapping):
@@ -210,8 +219,12 @@ class CompiledGraph:
         return target
 
     def _run(self, state: Mapping[str, Any] | None, *, thread_id: str | None,
-             resume: bool, max_steps: int, interrupt_before: tuple[str, ...]) -> Iterator[dict[str, State]]:
+             resume: bool, max_steps: int, interrupt_before: Iterable[str],
+             skip_interrupt_once: bool = True) -> Iterator[dict[str, State]]:
+        interrupt_before = self._normalize_interrupt_before(interrupt_before)
         self._validate_execution(state, thread_id, resume, max_steps, interrupt_before)
+        if not isinstance(skip_interrupt_once, bool):
+            raise TypeError("skip_interrupt_once must be a bool")
         version = None
         if resume:
             checkpoint = self._checkpointer.get(thread_id)
@@ -231,7 +244,7 @@ class CompiledGraph:
                 checkpoint = self._checkpointer.put(thread_id, current, next_node, None)
                 version = checkpoint.version
         steps = 0
-        skip_interrupt = resume
+        skip_interrupt = resume and skip_interrupt_once
         while next_node != END:
             if next_node in interrupt_before and not skip_interrupt:
                 return
@@ -256,35 +269,40 @@ class CompiledGraph:
             yield {name: deepcopy(current)}
 
     def stream(self, state: Mapping[str, Any], *, max_steps: int = 100,
-               thread_id: str | None = None, interrupt_before: tuple[str, ...] = ()) -> Iterator[dict[str, State]]:
+               thread_id: str | None = None, interrupt_before: Iterable[str] = ()) -> Iterator[dict[str, State]]:
         """Yield detached snapshots; save each step before emitting its event."""
         yield from self._run(state, thread_id=thread_id, resume=False, max_steps=max_steps,
                              interrupt_before=interrupt_before)
 
     def resume_stream(self, thread_id: str, *, updates: Mapping[str, Any] | None = None,
-                      max_steps: int = 100, interrupt_before: tuple[str, ...] = ()) -> Iterator[dict[str, State]]:
+                      max_steps: int = 100, interrupt_before: Iterable[str] = (),
+                      skip_interrupt_once: bool = True) -> Iterator[dict[str, State]]:
         yield from self._run(updates, thread_id=thread_id, resume=True, max_steps=max_steps,
-                             interrupt_before=interrupt_before)
+                             interrupt_before=interrupt_before, skip_interrupt_once=skip_interrupt_once)
 
     def invoke(self, state: Mapping[str, Any], *, max_steps: int = 100,
-               thread_id: str | None = None, interrupt_before: tuple[str, ...] = ()) -> State:
+               thread_id: str | None = None, interrupt_before: Iterable[str] = ()) -> State:
         result = deepcopy(dict(state)) if isinstance(state, Mapping) else state
         for event in self.stream(state, max_steps=max_steps, thread_id=thread_id, interrupt_before=interrupt_before):
             result = next(iter(event.values()))
         return result
 
     def resume(self, thread_id: str, *, updates: Mapping[str, Any] | None = None,
-               max_steps: int = 100, interrupt_before: tuple[str, ...] = ()) -> State:
+               max_steps: int = 100, interrupt_before: Iterable[str] = (),
+               skip_interrupt_once: bool = True) -> State:
         for _ in self.resume_stream(thread_id, updates=updates, max_steps=max_steps,
-                                    interrupt_before=interrupt_before):
+                                    interrupt_before=interrupt_before, skip_interrupt_once=skip_interrupt_once):
             pass
         return self.get_state(thread_id).state
 
     async def _astream(self, state: Mapping[str, Any] | None, *, thread_id: str | None,
                        resume: bool, max_steps: int,
-                       interrupt_before: tuple[str, ...]) -> AsyncIterator[dict[str, State]]:
+                       interrupt_before: Iterable[str], skip_interrupt_once: bool = True) -> AsyncIterator[dict[str, State]]:
         """Execute graph steps without occupying a worker while awaiting async callbacks."""
+        interrupt_before = self._normalize_interrupt_before(interrupt_before)
         self._validate_execution(state, thread_id, resume, max_steps, interrupt_before)
+        if not isinstance(skip_interrupt_once, bool):
+            raise TypeError("skip_interrupt_once must be a bool")
         version = None
         if resume:
             checkpoint = await asyncio.to_thread(self._checkpointer.get, thread_id)
@@ -304,7 +322,7 @@ class CompiledGraph:
                 checkpoint = await asyncio.to_thread(self._checkpointer.put, thread_id, current, next_node, None)
                 version = checkpoint.version
         steps = 0
-        skip_interrupt = resume
+        skip_interrupt = resume and skip_interrupt_once
         while next_node != END:
             if next_node in interrupt_before and not skip_interrupt:
                 return
@@ -330,20 +348,21 @@ class CompiledGraph:
 
     async def astream(self, state: Mapping[str, Any], *, max_steps: int = 100,
                       thread_id: str | None = None,
-                      interrupt_before: tuple[str, ...] = ()) -> AsyncIterator[dict[str, State]]:
+                      interrupt_before: Iterable[str] = ()) -> AsyncIterator[dict[str, State]]:
         async for event in self._astream(state, thread_id=thread_id, resume=False, max_steps=max_steps,
                                          interrupt_before=interrupt_before):
             yield event
 
     async def aresume_stream(self, thread_id: str, *, updates: Mapping[str, Any] | None = None,
                              max_steps: int = 100,
-                             interrupt_before: tuple[str, ...] = ()) -> AsyncIterator[dict[str, State]]:
+                             interrupt_before: Iterable[str] = (),
+                             skip_interrupt_once: bool = True) -> AsyncIterator[dict[str, State]]:
         async for event in self._astream(updates, thread_id=thread_id, resume=True, max_steps=max_steps,
-                                         interrupt_before=interrupt_before):
+                                         interrupt_before=interrupt_before, skip_interrupt_once=skip_interrupt_once):
             yield event
 
     async def ainvoke(self, state: Mapping[str, Any], *, max_steps: int = 100,
-                      thread_id: str | None = None, interrupt_before: tuple[str, ...] = ()) -> State:
+                      thread_id: str | None = None, interrupt_before: Iterable[str] = ()) -> State:
         result = deepcopy(dict(state)) if isinstance(state, Mapping) else state
         async for event in self.astream(state, max_steps=max_steps, thread_id=thread_id,
                                         interrupt_before=interrupt_before):
@@ -364,9 +383,10 @@ class CompiledGraph:
         return await asyncio.to_thread(self.delete_state, thread_id)
 
     async def aresume(self, thread_id: str, *, updates: Mapping[str, Any] | None = None,
-                      max_steps: int = 100, interrupt_before: tuple[str, ...] = ()) -> State:
+                      max_steps: int = 100, interrupt_before: Iterable[str] = (),
+                      skip_interrupt_once: bool = True) -> State:
         async for _ in self.aresume_stream(thread_id, updates=updates, max_steps=max_steps,
-                                           interrupt_before=interrupt_before):
+                                           interrupt_before=interrupt_before, skip_interrupt_once=skip_interrupt_once):
             pass
         checkpoint = await self.aget_state(thread_id)
         return checkpoint.state

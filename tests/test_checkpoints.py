@@ -19,6 +19,50 @@ def make_graph(saver):
 
 
 class CheckpointTests(unittest.TestCase):
+    def test_interrupt_accepts_one_shot_iterable(self):
+        calls = []
+        graph = StateGraph().add_node("protected", lambda s: calls.append("executed") or {})
+        graph.add_edge(START, "protected").add_edge("protected", END)
+        app = graph.compile(checkpointer=MemorySaver())
+        app.invoke({}, thread_id="one", interrupt_before=iter(["protected"]))
+        self.assertEqual(calls, [])
+        self.assertEqual(app.get_state("one").next_node, "protected")
+        self.assertEqual(app.resume("one", interrupt_before=iter(["protected"]),
+                                    skip_interrupt_once=False), {})
+        self.assertEqual(calls, [])
+        self.assertEqual(app.resume("one", interrupt_before=("protected",)), {})
+        self.assertEqual(calls, ["executed"])
+
+    def test_invalid_interrupts_are_rejected_before_work(self):
+        calls = []
+        graph = StateGraph().add_node("a", lambda s: calls.append(1) or {}).add_edge(START, "a").add_edge("a", END)
+        app = graph.compile(checkpointer=MemorySaver())
+        for invalid in ("a", None, iter(["missing"]), iter([[]])):
+            with self.subTest(value=invalid), self.assertRaises(ValueError):
+                app.invoke({}, thread_id="x", interrupt_before=invalid)
+            self.assertIsNone(app.get_state("x"))
+        self.assertEqual(calls, [])
+        graph.compile().invoke({}, interrupt_before=iter([]))
+        self.assertEqual(calls, [1])
+
+    def test_resume_after_failure_can_apply_a_new_interrupt(self):
+        calls = []
+        def risky(state):
+            calls.append("attempt")
+            if len(calls) == 1:
+                raise RuntimeError("failed")
+            return {"done": True}
+        graph = StateGraph().add_node("risky", risky).add_edge(START, "risky").add_edge("risky", END)
+        app = graph.compile(checkpointer=MemorySaver())
+        with self.assertRaises(RuntimeError):
+            app.invoke({}, thread_id="one")
+        with self.assertRaises(TypeError):
+            app.resume("one", interrupt_before=("risky",), skip_interrupt_once=1)
+        self.assertEqual(app.get_state("one").version, 1)
+        self.assertEqual(app.resume("one", interrupt_before=("risky",), skip_interrupt_once=False), {})
+        self.assertEqual(calls, ["attempt"])
+        self.assertTrue(app.resume("one", interrupt_before=("risky",))["done"])
+
     def test_custom_checkpointer_can_omit_history(self):
         class SimpleSaver:
             def __init__(self):

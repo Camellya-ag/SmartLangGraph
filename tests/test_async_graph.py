@@ -9,6 +9,21 @@ from smartlanggraph import END, START, GraphRecursionError, MemorySaver, SQLiteS
 
 
 class AsyncGraphTests(unittest.IsolatedAsyncioTestCase):
+    async def test_async_interrupt_accepts_one_shot_iterable(self):
+        calls = []
+        async def protected(state):
+            calls.append("executed")
+            return {}
+        app = (StateGraph().add_node("protected", protected).add_edge(START, "protected")
+               .add_edge("protected", END).compile(checkpointer=MemorySaver()))
+        await app.ainvoke({}, thread_id="one", interrupt_before=iter(["protected"]))
+        self.assertEqual(calls, [])
+        self.assertEqual((await app.aget_state("one")).next_node, "protected")
+        await app.aresume("one", interrupt_before=iter(["protected"]), skip_interrupt_once=False)
+        self.assertEqual(calls, [])
+        await app.aresume("one", interrupt_before=("protected",))
+        self.assertEqual(calls, ["executed"])
+
     async def test_async_node_can_use_a_single_worker_executor(self):
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
         async def node(state):
