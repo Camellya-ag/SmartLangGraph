@@ -4,6 +4,6 @@
 
 当前：完成状态图、字段 reducer、条件路由、循环上限、状态快照、Mermaid 图结构导出、内存和 SQLite 检查点及分页历史、节点前中断与恢复；支持异步节点和路由，以及在一个节点中受限并行执行和合并分支。提供 smartLangChain 的图式 RAG 和工具审批示例，真实模型须显式启用。2026-12-01 从源码分发包和固定的原项目提交，在全新 Python 3.10 环境离线安装，包内 51 项测试及 6 个离线示例通过；确认导入来自安装目录。真实模型的 HTTP 测试使用模拟响应，未调用真实服务。CI 配置覆盖 3.10–3.13，另有固定上游提交的集成任务。本机 `python` 指向 WindowsApps 别名且无法正常执行。
 
-后续：用户已创建公开仓库 https://github.com/Camellya-ag/SmartLangGraph；推送初始代码后检查远程 CI。需要继续本地开发时，优先处理实际问题并同步测试与文档。
+后续：公开仓库为 https://github.com/Camellya-ag/SmartLangGraph。提交 `dcb8c377a1129aaa6c22d4456df716b776b68277` 的 GitHub Actions 已通过：Python 3.10–3.13 和 smartLangChain 集成任务全部成功。继续开发时优先处理实际问题，同步测试与文档，并核对后续提交的 CI。
 
 继续工作：在当前 Codex 对话中查看 `/goal` 状态；额度恢复后如未自动继续，发送 `/goal resume` 或“继续当前目标”。本文件记录工程状态，不保证自动恢复服务或绕过额度限制。
