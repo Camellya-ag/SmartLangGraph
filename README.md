@@ -14,6 +14,7 @@ cd SmartLangGraph
 python -m pip install -e .
 python examples/basic_graph.py
 python -m unittest discover -s tests -v
+python scripts/run_examples.py
 ```
 
 ```python
@@ -30,7 +31,16 @@ print(app.invoke({"value": 2}))  # {'value': 4}
 
 编译后的 `app.to_mermaid()` 返回 Mermaid 流程图文本，可粘贴到支持 Mermaid 的 Markdown 中查看。它只描述图的静态定义，不执行节点或路由；未提供 `path_map` 的动态路由，其目标只能在运行时确定，因此图中仅显示动态路由标记。
 
-与 smartLangChain 集成时，先分别安装两个项目（例如在 smartLangChain 根目录执行 `python -m pip install -e .`），然后运行 `python examples/smartlangchain_rag.py`。默认使用返回固定文本的离线假模型，即使已配置环境变量也不会联网；来源 `builtin:graph-demo` 是内置示例文档的标识。
+与 smartLangChain 集成时，在本项目根目录执行以下命令；如果已经在相邻目录克隆过 smartLangChain，可跳过第一行：
+
+```bash
+git clone https://github.com/Camellya-ag/SmartLangChain.git ../SmartLangChain
+python -m pip install -e ../SmartLangChain
+python examples/smartlangchain_rag.py
+python examples/tool_graph.py
+```
+
+RAG 示例默认使用返回固定文本的离线假模型，即使已配置环境变量也不会联网；来源 `builtin:graph-demo` 是内置示例文档的标识。`scripts/run_examples.py` 在独立子进程中运行所有离线示例，未安装 smartLangChain 时会提示并跳过两个集成示例；子进程不会继承 `SMARTLANGCHAIN_` 服务配置。
 
 要接入兼容 Chat Completions 的服务，可设置 `SMARTLANGCHAIN_API_KEY`、`SMARTLANGCHAIN_BASE_URL`（服务的 API 根地址）和 `SMARTLANGCHAIN_MODEL`，再显式运行：
 

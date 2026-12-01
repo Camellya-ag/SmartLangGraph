@@ -1,2 +1,3 @@
 include AGENTS.md ARCHITECTURE.md CHANGELOG.md FIRST_GRAPH.md CONTRIBUTING.md PROGRESS.md
 recursive-include examples *.py
+recursive-include scripts *.py
