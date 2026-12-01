@@ -46,6 +46,7 @@ class MemorySaver:
     def __init__(self) -> None:
         self._data: dict[str, Checkpoint] = {}
         self._history: dict[str, list[Checkpoint]] = {}
+        self._last_versions: dict[str, int] = {}
         self._lock = Lock()
 
     def get(self, thread_id: str) -> Checkpoint | None:
@@ -76,15 +77,24 @@ class MemorySaver:
             del snapshots[:removed]
             return removed
 
+    def delete_thread(self, thread_id: str) -> bool:
+        """Delete a thread's state and history while retaining its version counter."""
+        with self._lock:
+            existed = self._data.pop(thread_id, None) is not None
+            self._history.pop(thread_id, None)
+            return existed
+
     def put(self, thread_id: str, state: dict[str, Any], next_node: str,
             expected_version: int | None) -> Checkpoint:
         with self._lock:
             previous = self._data.get(thread_id)
             if (previous.version if previous else None) != expected_version:
                 raise CheckpointConflictError(f"checkpoint conflict for {thread_id!r}")
-            checkpoint = Checkpoint(deepcopy(state), next_node, (expected_version or 0) + 1)
+            version = self._last_versions.get(thread_id, 0) + 1
+            checkpoint = Checkpoint(deepcopy(state), next_node, version)
             self._data[thread_id] = checkpoint
             self._history.setdefault(thread_id, []).append(checkpoint)
+            self._last_versions[thread_id] = version
             return deepcopy(checkpoint)
 
 
@@ -105,6 +115,13 @@ class SQLiteSaver:
             # Older databases only held their latest snapshot; preserve that available boundary.
             db.execute("INSERT OR IGNORE INTO checkpoint_history (thread_id, state, next_node, version) "
                        "SELECT thread_id, state, next_node, version FROM checkpoints")
+            db.execute("CREATE TABLE IF NOT EXISTS checkpoint_versions ("
+                       "thread_id TEXT PRIMARY KEY, last_version INTEGER NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO checkpoint_versions (thread_id, last_version) "
+                       "SELECT thread_id, version FROM checkpoints")
+            db.execute("UPDATE checkpoint_versions SET last_version = MAX(last_version, "
+                       "COALESCE((SELECT version FROM checkpoints WHERE checkpoints.thread_id = "
+                       "checkpoint_versions.thread_id), last_version))")
 
     def get(self, thread_id: str) -> Checkpoint | None:
         with closing(sqlite3.connect(self.path)) as db:
@@ -137,6 +154,19 @@ class SQLiteSaver:
                 (thread_id, thread_id, keep, thread_id))
             return result.rowcount
 
+    def delete_thread(self, thread_id: str) -> bool:
+        """Atomically delete current state and history, retaining a version tombstone."""
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT version FROM checkpoints WHERE thread_id = ?", (thread_id,)).fetchone()
+            if row is not None:
+                db.execute("INSERT OR IGNORE INTO checkpoint_versions VALUES (?, ?)", (thread_id, row[0]))
+                db.execute("UPDATE checkpoint_versions SET last_version = MAX(last_version, ?) WHERE thread_id = ?",
+                           (row[0], thread_id))
+            db.execute("DELETE FROM checkpoint_history WHERE thread_id = ?", (thread_id,))
+            db.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
+            return row is not None
+
     def put(self, thread_id: str, state: dict[str, Any], next_node: str,
             expected_version: int | None) -> Checkpoint:
         # Round-trip validation rejects unsupported values and normalizes a detached snapshot.
@@ -144,20 +174,31 @@ class SQLiteSaver:
         decoded = json.loads(encoded)
         if decoded != state:
             raise ValueError("SQLiteSaver requires state that round-trips as JSON")
-        version = (expected_version or 0) + 1
         with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             if expected_version is None:
+                previous = db.execute("SELECT last_version FROM checkpoint_versions WHERE thread_id = ?",
+                                      (thread_id,)).fetchone()
+                version = (previous[0] if previous else 0) + 1
                 try:
                     db.execute("INSERT INTO checkpoints VALUES (?, ?, ?, ?)",
                                (thread_id, encoded, next_node, version))
                 except sqlite3.IntegrityError as exc:
                     raise CheckpointConflictError(f"checkpoint conflict for {thread_id!r}") from exc
             else:
+                version = expected_version + 1
+                previous = db.execute("SELECT last_version FROM checkpoint_versions WHERE thread_id = ?",
+                                      (thread_id,)).fetchone()
+                if previous is not None and previous[0] != expected_version:
+                    raise CheckpointConflictError(f"checkpoint conflict for {thread_id!r}")
                 result = db.execute("UPDATE checkpoints SET state = ?, next_node = ?, version = ? "
                                     "WHERE thread_id = ? AND version = ?",
                                     (encoded, next_node, version, thread_id, expected_version))
                 if result.rowcount != 1:
                     raise CheckpointConflictError(f"checkpoint conflict for {thread_id!r}")
+            db.execute("INSERT INTO checkpoint_versions (thread_id, last_version) VALUES (?, ?) "
+                       "ON CONFLICT(thread_id) DO UPDATE SET last_version = excluded.last_version",
+                       (thread_id, version))
             db.execute("INSERT INTO checkpoint_history (thread_id, state, next_node, version) VALUES (?, ?, ?, ?)",
                        (thread_id, encoded, next_node, version))
         return Checkpoint(decoded, next_node, version)

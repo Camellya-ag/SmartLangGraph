@@ -33,6 +33,58 @@ class CheckpointTests(unittest.TestCase):
             app.get_state_history("one")
         with self.assertRaises(NotImplementedError):
             app.prune_state_history("one", keep=1)
+        with self.assertRaises(NotImplementedError):
+            app.delete_state("one")
+
+    def test_delete_and_reuse_rejects_stale_writers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "sessions.db"
+            for saver in (MemorySaver(), SQLiteSaver(path)):
+                app = make_graph(saver)
+                app.invoke({"question": "private", "approved": False}, thread_id="one",
+                           interrupt_before=("publish",))
+                app.invoke({"question": "other", "approved": False}, thread_id="two",
+                           interrupt_before=("publish",))
+                old_version = app.get_state("one").version
+                self.assertTrue(app.delete_state("one"))
+                self.assertFalse(app.delete_state("one"))
+                self.assertIsNone(app.get_state("one"))
+                self.assertEqual(app.get_state_history("one"), [])
+                self.assertEqual(app.get_state("two").state["question"], "other")
+                with self.assertRaises(ValueError):
+                    app.resume("one")
+                if isinstance(saver, SQLiteSaver):
+                    saver = SQLiteSaver(path)
+                    app = make_graph(saver)
+                app.invoke({"question": "new", "approved": True}, thread_id="one",
+                           interrupt_before=("publish",))
+                self.assertGreater(app.get_state("one").version, old_version)
+                with self.assertRaises(CheckpointConflictError):
+                    saver.put("one", {"question": "stale"}, END, old_version)
+                self.assertEqual(app.resume("one")["result"], "new")
+
+    def test_running_node_cannot_commit_into_recreated_thread(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for saver in (MemorySaver(), SQLiteSaver(Path(folder) / "race.db")):
+                entered, release = threading.Event(), threading.Event()
+                def slow(state):
+                    entered.set()
+                    if not release.wait(5):
+                        raise TimeoutError("test timed out")
+                    return {"result": "old"}
+                graph = StateGraph().add_node("slow", slow).add_edge(START, "slow").add_edge("slow", END)
+                app = graph.compile(checkpointer=saver)
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    old_run = executor.submit(app.invoke, {"value": "old"}, thread_id="one")
+                    try:
+                        self.assertTrue(entered.wait(3))
+                        self.assertTrue(app.delete_state("one"))
+                        app.invoke({"value": "new"}, thread_id="one", interrupt_before=("slow",))
+                    finally:
+                        release.set()
+                    with self.assertRaises(CheckpointConflictError):
+                        old_run.result(timeout=5)
+                self.assertEqual(app.get_state("one").state, {"value": "new"})
 
     def test_pruning_keeps_current_state_and_other_threads(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -112,6 +164,8 @@ class CheckpointTests(unittest.TestCase):
             self.assertEqual([(cp.version, cp.state) for cp in saver.history("old")], [(3, {"n": 2})])
             saver.put("old", {"n": 3}, END, 3)
             self.assertEqual([cp.version for cp in SQLiteSaver(path).history("old")], [4, 3])
+            self.assertTrue(saver.delete_thread("old"))
+            self.assertEqual(SQLiteSaver(path).put("old", {"n": 4}, END, None).version, 5)
 
     def test_sqlite_history_and_current_are_atomic(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -124,6 +178,19 @@ class CheckpointTests(unittest.TestCase):
                 saver.put("one", {"n": 2}, END, 1)
             self.assertEqual(saver.get("one").state, {"n": 1})
             self.assertEqual(saver.get("one").version, 1)
+
+    def test_sqlite_failed_deletion_rolls_back_history(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "delete.db"
+            saver = SQLiteSaver(path)
+            saver.put("one", {"n": 1}, "a", None)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TRIGGER block_delete BEFORE DELETE ON checkpoints "
+                           "BEGIN SELECT RAISE(ABORT, 'blocked'); END")
+            with self.assertRaises(sqlite3.IntegrityError):
+                saver.delete_thread("one")
+            self.assertEqual(saver.get("one").state, {"n": 1})
+            self.assertEqual([(cp.version, cp.state) for cp in saver.history("one")], [(1, {"n": 1})])
 
     def test_pause_update_resume_after_reopening_database(self):
         with tempfile.TemporaryDirectory() as folder:

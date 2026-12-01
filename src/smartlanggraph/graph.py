@@ -169,6 +169,13 @@ class CompiledGraph:
             raise NotImplementedError("this checkpointer does not support history pruning")
         return prune(thread_id, keep=keep)
 
+    def delete_state(self, thread_id: str) -> bool:
+        self._require_checkpoint(thread_id)
+        delete = getattr(self._checkpointer, "delete_thread", None)
+        if not callable(delete):
+            raise NotImplementedError("this checkpointer does not support thread deletion")
+        return delete(thread_id)
+
     def _require_checkpoint(self, thread_id: str | None) -> None:
         if self._checkpointer is None:
             raise ValueError("a checkpointer is required")
@@ -352,6 +359,9 @@ class CompiledGraph:
 
     async def aprune_state_history(self, thread_id: str, *, keep: int) -> int:
         return await asyncio.to_thread(self.prune_state_history, thread_id, keep=keep)
+
+    async def adelete_state(self, thread_id: str) -> bool:
+        return await asyncio.to_thread(self.delete_state, thread_id)
 
     async def aresume(self, thread_id: str, *, updates: Mapping[str, Any] | None = None,
                       max_steps: int = 100, interrupt_before: tuple[str, ...] = ()) -> State:

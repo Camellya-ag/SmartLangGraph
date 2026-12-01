@@ -83,13 +83,15 @@ print(result["result"])
 
 内置存储不自动清理历史。调用 `app.prune_state_history("request-1", keep=5)` 可显式删除该会话较旧的历史记录，返回删除条数；`keep` 为 1–1,000,000，当前检查点始终保留，异步接口为 `await app.aprune_state_history(...)`。清理不可撤销，且不会影响其他会话。自定义 checkpointer 若没有 `prune_history` 方法，清理接口会抛出 `NotImplementedError`。
 
+`app.delete_state("request-1")` 删除该会话的当前状态和全部历史，存在时返回 `True`，不存在时返回 `False`；异步接口为 `await app.adelete_state(...)`。删除不可撤销；自定义 checkpointer 需要实现 `delete_thread` 才能使用。内置存储会保留该会话 ID 和最后的版本号，以便重用 ID 时拒绝旧版本写入；删除后会话 ID 本身不会被抹除。删除之前仍需由应用停止该会话的所有执行，版本检查不阻止已发生的外部副作用，也不能代替执行互斥。
+
 历史中可能包含已经从当前状态删除的数据。SQLite 清理是逻辑删除，不保证文件立即缩小或彻底擦除旧数据，备份和日志也可能保留副本；请按应用需要管理数据库和数据保留时间。旧版 SQLite 文件升级时只能从已有最新版本开始记录，之前没有保存的版本无法恢复。
 
 SQLite 状态必须可无损编码为 JSON；`MemorySaver` 的状态须支持深拷贝。SQLite 文件由调用方管理和保护。版本检查能检测部分并发更新冲突，但不提供同一 ID 的执行互斥，调用方必须保证同一 ID 同时只有一个执行者。失败可能发生在外部副作用之后、检查点提交之前，恢复时节点会再次执行；请使用幂等操作或由业务层去重，不要将其当作恰好一次执行保证。完整示例见 `examples/human_approval.py`。
 
 ## 异步执行
 
-节点和路由可使用普通函数或 `async def`，图仍按顺序执行。`ainvoke`、`astream`、`aresume`、`aresume_stream`、`aget_state`、`aget_state_history` 和 `aprune_state_history` 对应同步方法，参数与返回内容保持一致。异步节点在调用方事件循环执行，普通节点、路由和同步检查点存储在工作线程执行；普通函数不能依赖运行在事件循环线程的局部状态。同步调用遇到异步节点或路由会报错。
+节点和路由可使用普通函数或 `async def`，图仍按顺序执行。`ainvoke`、`astream`、`aresume`、`aresume_stream`、`aget_state`、`aget_state_history`、`aprune_state_history` 和 `adelete_state` 对应同步方法，参数与返回内容保持一致。异步节点在调用方事件循环执行，普通节点、路由和同步检查点存储在工作线程执行；普通函数不能依赖运行在事件循环线程的局部状态。同步调用遇到异步节点或路由会报错。
 
 ```python
 import asyncio
