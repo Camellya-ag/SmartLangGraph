@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import operator
 import threading
 import unittest
@@ -61,6 +62,37 @@ class ParallelTests(unittest.TestCase):
 
 
 class AsyncParallelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancelled_branch_closes_late_coroutine(self):
+        entered, release = threading.Event(), threading.Event()
+        created = []
+        async def result():
+            return {"done": True}
+        def adapter(state):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("test timed out")
+            coroutine = result()
+            created.append(coroutine)
+            return coroutine
+        task = asyncio.create_task(Parallel({"a": adapter}).ainvoke({}))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+        try:
+            for _ in range(200):
+                if created and inspect.getcoroutinestate(created[0]) == inspect.CORO_CLOSED:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(len(created), 1)
+            self.assertEqual(inspect.getcoroutinestate(created[0]), inspect.CORO_CLOSED)
+        finally:
+            for coroutine in created:
+                coroutine.close()
+
     async def test_async_branches_overlap_and_graph_uses_reducer(self):
         all_started = asyncio.Event()
         started = []

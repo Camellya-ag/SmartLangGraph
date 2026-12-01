@@ -1,4 +1,6 @@
 import asyncio
+import contextvars
+import inspect
 import tempfile
 import threading
 import unittest
@@ -9,6 +11,47 @@ from smartlanggraph import END, START, GraphRecursionError, MemorySaver, SQLiteS
 
 
 class AsyncGraphTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_callback_receives_context_variables(self):
+        request_id = contextvars.ContextVar("request_id", default="missing")
+        request_id.set("request-123")
+        graph = StateGraph().add_node("a", lambda state: {"request_id": request_id.get()})
+        app = graph.add_edge(START, "a").add_edge("a", END).compile()
+        self.assertEqual((await app.ainvoke({}))["request_id"], "request-123")
+
+    async def test_cancelled_sync_adapter_closes_late_coroutine(self):
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+        entered, release = threading.Event(), threading.Event()
+        created = []
+        async def result():
+            return {"done": True}
+        def adapter(state):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError("test timed out")
+            coroutine = result()
+            created.append(coroutine)
+            return coroutine
+        app = StateGraph().add_node("a", adapter).add_edge(START, "a").add_edge("a", END).compile()
+        task = asyncio.create_task(app.ainvoke({}))
+        try:
+            for _ in range(200):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(entered.is_set())
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        finally:
+            release.set()
+        await asyncio.to_thread(lambda: None)
+        try:
+            self.assertEqual(len(created), 1)
+            self.assertEqual(inspect.getcoroutinestate(created[0]), inspect.CORO_CLOSED)
+        finally:
+            for coroutine in created:
+                coroutine.close()
+
     async def test_async_interrupt_accepts_one_shot_iterable(self):
         calls = []
         async def protected(state):

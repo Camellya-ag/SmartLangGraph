@@ -6,6 +6,7 @@ from html import escape
 from copy import deepcopy
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from typing import Any
+from ._async_utils import call_in_executor
 from .checkpoint import Checkpoint, Checkpointer
 
 START = "__start__"
@@ -27,7 +28,7 @@ async def _async_call(callback: Callable, state: State) -> Any:
     if inspect.iscoroutinefunction(callback) or inspect.iscoroutinefunction(getattr(callback, "__call__", None)):
         result = callback(state)
     else:
-        result = await asyncio.to_thread(callback, state)
+        result = await call_in_executor(callback, state)
     return await result if inspect.isawaitable(result) else result
 
 

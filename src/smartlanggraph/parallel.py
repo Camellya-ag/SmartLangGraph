@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from typing import Any
+from ._async_utils import call_in_executor
 
 
 class Parallel:
@@ -78,7 +79,6 @@ class Parallel:
         if not isinstance(state, Mapping):
             raise TypeError("state must be a mapping")
         semaphore = asyncio.Semaphore(self._limit)
-        loop = asyncio.get_running_loop()
         executor = ThreadPoolExecutor(max_workers=min(self._limit, len(self._branches)))
 
         async def run(branch: Callable) -> Any:
@@ -87,7 +87,7 @@ class Parallel:
                 if inspect.iscoroutinefunction(branch) or inspect.iscoroutinefunction(getattr(branch, "__call__", None)):
                     value = branch(snapshot)
                 else:
-                    value = await loop.run_in_executor(executor, lambda: branch(snapshot))
+                    value = await call_in_executor(branch, snapshot, executor)
                 if inspect.isawaitable(value):
                     value = await value
                 return value
