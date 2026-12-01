@@ -1,0 +1,2 @@
+include ARCHITECTURE.md CHANGELOG.md FIRST_GRAPH.md CONTRIBUTING.md PROGRESS.md
+recursive-include examples *.py

@@ -1,0 +1,44 @@
+name: 测试
+
+permissions:
+  contents: read
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.10', '3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install .
+      - run: python -m unittest discover -s tests -v
+      - run: python examples/basic_graph.py
+      - run: python examples/human_approval.py
+      - run: python examples/async_graph.py
+      - run: python examples/parallel_graph.py
+
+  smartlangchain-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Camellya-ag/SmartLangChain
+          ref: 1a29a9e3e30c1328edcec956bafa8ec377d774d4
+          path: .integration/smartLangChain
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . ./.integration/smartLangChain
+      - run: python -c "import smartlangchain; print(smartlangchain.__file__)"
+      - run: python -m unittest discover -s tests -v
+      - run: python examples/smartlangchain_rag.py
+      - run: python examples/tool_graph.py
