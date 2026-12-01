@@ -9,6 +9,8 @@
 需要 Python 3.10 或更高版本：
 
 ```bash
+git clone https://github.com/Camellya-ag/SmartLangGraph.git
+cd SmartLangGraph
 python -m pip install -e .
 python examples/basic_graph.py
 python -m unittest discover -s tests -v

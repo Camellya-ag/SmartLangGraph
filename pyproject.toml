@@ -10,5 +10,9 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 
+[project.urls]
+Repository = "https://github.com/Camellya-ag/SmartLangGraph"
+Issues = "https://github.com/Camellya-ag/SmartLangGraph/issues"
+
 [tool.setuptools.packages.find]
 where = ["src"]
